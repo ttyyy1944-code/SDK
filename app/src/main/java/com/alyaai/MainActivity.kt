@@ -13,12 +13,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alyaai.android.AndroidAppLauncher
 import com.alyaai.agents.*
 import com.alyaai.core.*
 import com.alyaai.plugins.PluginRegistry
+import kotlinx.coroutines.launch
 
 private val Night = Color(0xFF101321)
 private val Panel = Color(0xFF1B2033)
@@ -40,12 +42,24 @@ private fun AlyaApp() {
     val plugins = remember { PluginRegistry(context) }
     val appLauncher = remember { AndroidAppLauncher(context) }
     val installedApps = remember { appLauncher.installedLaunchers() }
+    val configStore = remember { AiProviderConfigStore(context) }
+    val secretStore = remember { AlyaSecretStore(context) }
+    val cloudProvider = remember { OpenAiCompatibleProvider(configStore, secretStore) }
+    val core = remember { AlyaCore(cloud = cloudProvider) }
     val engine = remember { LocalAlyaEngine() }
     val messages = remember { mutableStateListOf<ChatMessage>().apply { addAll(memory.load()) } }
+    val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(preferences.load()) }
     var message by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("Chat") }
     var pluginRefresh by remember { mutableIntStateOf(0) }
+    var sending by remember { mutableStateOf(false) }
+    var chatStatus by remember { mutableStateOf("Motor local disponible.") }
+    val initialConfig = remember { configStore.load() }
+    var endpoint by remember { mutableStateOf(initialConfig.endpoint) }
+    var model by remember { mutableStateOf(initialConfig.model) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var providerStatus by remember { mutableStateOf(if (secretStore.readApiKey() != null) "Clave cifrada guardada en este dispositivo." else "Proveedor sin configurar.") }
     LaunchedEffect(settings) { preferences.save(settings) }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -54,28 +68,28 @@ private fun AlyaApp() {
     )) {
         Column(
             Modifier.fillMaxSize().background(Night).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
                     Text("ALYA AI", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                    Text("Asistente modular • SDK 0.3.0", color = Violet, fontSize = 12.sp)
+                    Text("Asistente modular • SDK 0.4.0", color = Violet, fontSize = 12.sp)
                 }
-                Text("● LOCAL", color = Color(0xFF7CE0B1), fontSize = 11.sp)
+                Text(if (sending) "● PENSANDO" else "● LISTA", color = Color(0xFF7CE0B1), fontSize = 11.sp)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("Chat", "Agentes", "Plugins", "Teléfono", "Ajustes").forEach { name ->
-                    FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name, fontSize = 11.sp) })
+                    FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name, fontSize = 10.sp) })
                 }
             }
             when (tab) {
                 "Chat" -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         AlyaMode.values().forEach { item ->
                             FilterChip(
                                 selected = settings.mode == item,
                                 onClick = { settings = settings.copy(mode = item) },
-                                label = { Text(item.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 11.sp) }
+                                label = { Text(item.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 10.sp) }
                             )
                         }
                     }
@@ -87,7 +101,7 @@ private fun AlyaApp() {
                     }
                     Card(Modifier.fillMaxWidth().weight(1f), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                         LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (messages.isEmpty()) item { Text("Alya: Ya estoy aquí. Elige mi personalidad y empieza a hablar conmigo.", color = Color.White) }
+                            if (messages.isEmpty()) item { Text("Alya: Ya estoy aquí. Configura un proveedor de IA en Ajustes para usar respuestas generativas.", color = Color.White) }
                             items(messages) { item ->
                                 Text(if (item.fromAlya) "ALYA" else "TÚ", color = Violet, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                 Text(item.text, color = Color.White, fontSize = 14.sp)
@@ -96,18 +110,45 @@ private fun AlyaApp() {
                     }
                     OutlinedTextField(value = message, onValueChange = { message = it.take(2000) }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Escribe a Alya...") }, maxLines = 3)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { messages.clear(); memory.clear() }, modifier = Modifier.weight(1f)) { Text("Borrar historial") }
-                        Button(onClick = {
-                            val input = message.trim()
-                            if (input.isNotEmpty()) {
-                                val user = ChatMessage(input, false)
-                                val reply = ChatMessage(engine.reply(input, settings), true)
-                                messages.add(user); messages.add(reply)
-                                memory.append(user); memory.append(reply); message = ""
-                            }
-                        }, modifier = Modifier.weight(1f)) { Text("Enviar") }
+                        OutlinedButton(onClick = { messages.clear(); memory.clear() }, modifier = Modifier.weight(1f), enabled = !sending) { Text("Borrar historial") }
+                        Button(
+                            onClick = {
+                                val input = message.trim()
+                                if (input.isNotEmpty() && !sending) {
+                                    message = ""
+                                    sending = true
+                                    scope.launch {
+                                        val user = ChatMessage(input, false)
+                                        try {
+                                            val configured = cloudProvider.isAvailable()
+                                            if (settings.route == AiRoute.CLOUD && !configured) {
+                                                throw IllegalStateException("Configura endpoint, modelo y clave en Ajustes.")
+                                            }
+                                            val answer = if (settings.route == AiRoute.LOCAL || !configured) {
+                                                engine.reply(input, settings)
+                                            } else {
+                                                core.reply(input, messages.toList(), settings)
+                                            }
+                                            val response = ChatMessage(answer, true)
+                                            messages.add(user); messages.add(response)
+                                            memory.append(user); memory.append(response)
+                                            chatStatus = if (configured && settings.route != AiRoute.LOCAL) "Respuesta del proveedor IA." else "Respuesta del motor local básico."
+                                        } catch (error: Exception) {
+                                            val response = ChatMessage("No pude completar la solicitud: ${error.message ?: "error desconocido"}", true)
+                                            messages.add(user); messages.add(response)
+                                            memory.append(user); memory.append(response)
+                                            chatStatus = "Error de conexión o configuración."
+                                        } finally {
+                                            sending = false
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            enabled = !sending && message.isNotBlank()
+                        ) { Text(if (sending) "Enviando..." else "Enviar") }
                     }
-                    Text("Motor de demostración sin conexión; no es todavía un LLM.", color = Muted, fontSize = 10.sp)
+                    Text(chatStatus, color = Muted, fontSize = 10.sp)
                 }
                 "Agentes" -> AgentBuilderScreen()
                 "Teléfono" -> {
@@ -131,7 +172,7 @@ private fun AlyaApp() {
                     key(pluginRefresh) {
                         val catalog = plugins.all()
                         Text("Complementos disponibles", color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("El registro gestiona permisos y activación. Aún no ejecuta código externo.", color = Muted, fontSize = 11.sp)
+                        Text("Registro funcional de catálogo y activación; todavía no carga código externo.", color = Muted, fontSize = 11.sp)
                         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(catalog) { plugin ->
                                 Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
@@ -150,24 +191,52 @@ private fun AlyaApp() {
                 }
                 else -> {
                     Text("Preferencias", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("Motor de respuesta preferido", color = Muted, fontSize = 12.sp)
+                    Text("Motor de respuesta", color = Muted, fontSize = 12.sp)
                     AiRoute.values().forEach { route ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
                                 Text(route.name, color = Color.White)
                                 Text(when(route) {
-                                    AiRoute.AUTO -> "Local primero; nube cuando se configure."
+                                    AiRoute.AUTO -> "Proveedor configurado; si no, motor local."
                                     AiRoute.LOCAL -> "No enviar el chat a servicios remotos."
-                                    AiRoute.CLOUD -> "Requiere configurar un proveedor remoto."
+                                    AiRoute.CLOUD -> "Usa el proveedor configurado y requiere una clave."
                                 }, color = Muted, fontSize = 10.sp)
                             }
                             RadioButton(selected = settings.route == route, onClick = { settings = settings.copy(route = route) })
                         }
                     }
                     Divider(color = Muted.copy(alpha = 0.25f))
-                    Text("Personalidad guardada automáticamente: ${settings.mode.name}", color = Violet)
-                    Text("Historial local: máximo 100 mensajes. Puedes borrarlo desde Chat.", color = Muted, fontSize = 12.sp)
-                    Text("Los permisos Android se pedirán al activar cada función, nunca en secreto.", color = Muted, fontSize = 12.sp)
+                    Text("Proveedor compatible con OpenAI Chat Completions", color = Violet, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    OutlinedTextField(value = endpoint, onValueChange = { endpoint = it.take(500) }, modifier = Modifier.fillMaxWidth(), label = { Text("Endpoint HTTPS") }, singleLine = true)
+                    OutlinedTextField(value = model, onValueChange = { model = it.take(100) }, modifier = Modifier.fillMaxWidth(), label = { Text("Modelo") }, singleLine = true)
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it.take(4096) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Clave API (no la compartas en el chat)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            try {
+                                configStore.save(AiProviderConfig(endpoint.trim(), model.trim()))
+                                if (apiKeyDraft.isNotBlank()) secretStore.saveApiKey(apiKeyDraft)
+                                apiKeyDraft = ""
+                                providerStatus = if (secretStore.readApiKey() != null) "Configuración guardada; clave cifrada con Android Keystore." else "Endpoint y modelo guardados; falta una clave API."
+                            } catch (e: Exception) {
+                                providerStatus = "No se pudo guardar: ${e.message}"
+                            }
+                        }, modifier = Modifier.weight(1f)) { Text("Guardar") }
+                        OutlinedButton(onClick = {
+                            secretStore.clearApiKey()
+                            apiKeyDraft = ""
+                            providerStatus = "Clave eliminada del almacenamiento local."
+                        }, modifier = Modifier.weight(1f)) { Text("Eliminar clave") }
+                    }
+                    Text(providerStatus, color = Muted, fontSize = 11.sp)
+                    Text("La clave se cifra en Android Keystore. El proveedor puede cobrar por uso; consulta sus condiciones antes de usarlo. No pegues tu clave aquí en el chat.", color = Muted, fontSize = 10.sp)
+                    Text("Historial local: máximo 100 mensajes. Puedes borrarlo desde Chat.", color = Muted, fontSize = 11.sp)
                 }
             }
         }
@@ -189,7 +258,7 @@ private fun AgentBuilderScreen() {
     }
     val validation = remember { AgentFlowValidator.validate(sample) }
     Text("Agent Builder", color = Color.White, fontWeight = FontWeight.Bold)
-    Text("Constructor visual: prototipo inicial de estructura y validación.", color = Muted, fontSize = 11.sp)
+    Text("Prototipo funcional de estructura y validación; todavía no ejecuta acciones.", color = Muted, fontSize = 11.sp)
     Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(sample.name, color = Color.White, fontWeight = FontWeight.Bold)
@@ -205,6 +274,6 @@ private fun AgentBuilderScreen() {
             Text(if (validation.valid) "✓ Flujo válido" else validation.errors.joinToString(), color = if (validation.valid) Color(0xFF7CE0B1) else Color(0xFFFF8585))
         }
     }
-    Text("Límites definidos: 20 nodos, 30 pasos y 60 segundos por ejecución. Los flujos aún no se ejecutan.", color = Muted, fontSize = 12.sp)
-    Text("Tipos disponibles: disparador, entrada, condición, acción, transformación, confirmación y resultado.", color = Muted, fontSize = 12.sp)
+    Text("Límites: 20 nodos, 30 pasos y 60 segundos por ejecución.", color = Muted, fontSize = 12.sp)
+    Text("Tipos: disparador, entrada, condición, acción, transformación, confirmación y resultado.", color = Muted, fontSize = 12.sp)
 }

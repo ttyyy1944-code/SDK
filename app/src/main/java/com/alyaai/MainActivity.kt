@@ -245,24 +245,38 @@ private fun AlyaApp() {
 
 @Composable
 private fun AgentBuilderScreen() {
-    val sample = remember {
-        AgentFlow(
-            id = "starter",
-            name = "Mi primer agente",
-            nodes = listOf(
-                AgentNode("start", NodeType.TRIGGER, "Inicio", listOf("input")),
-                AgentNode("input", NodeType.INPUT, "Recibir mensaje", listOf("result")),
-                AgentNode("result", NodeType.RESULT, "Mostrar resultado")
-            )
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val store = remember { AgentFlowStore(context) }
+    val runtime = remember { AgentFlowRuntime() }
+    val scope = rememberCoroutineScope()
+    fun makeFlow(uppercase: Boolean): AgentFlow {
+        val nodes = mutableListOf(
+            AgentNode("start", NodeType.TRIGGER, "Inicio", listOf("input")),
+            AgentNode("input", NodeType.INPUT, "Recibir mensaje", listOf(if (uppercase) "transform" else "reply"))
         )
+        if (uppercase) nodes += AgentNode("transform", NodeType.TRANSFORM, "Mayúsculas", listOf("reply"))
+        nodes += AgentNode("reply", NodeType.ACTION, "alya_reply", listOf("result"))
+        nodes += AgentNode("result", NodeType.RESULT, "Mostrar resultado")
+        return AgentFlow("starter", "Mi primer agente", nodes)
     }
-    val validation = remember { AgentFlowValidator.validate(sample) }
+    var flow by remember { mutableStateOf(store.load("starter") ?: makeFlow(true)) }
+    var input by remember { mutableStateOf("Hola Alya") }
+    var output by remember { mutableStateOf("Guarda el flujo y pulsa Ejecutar para probarlo.") }
+    var running by remember { mutableStateOf(false) }
+    val validation = remember(flow) { AgentFlowValidator.validate(flow) }
+
     Text("Agent Builder", color = Color.White, fontWeight = FontWeight.Bold)
-    Text("Prototipo funcional de estructura y validación; todavía no ejecuta acciones.", color = Muted, fontSize = 11.sp)
+    Text("Crea, guarda y ejecuta un flujo local con acciones registradas.", color = Muted, fontSize = 11.sp)
     Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(sample.name, color = Color.White, fontWeight = FontWeight.Bold)
-            sample.nodes.forEachIndexed { index, node ->
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text(flow.name, color = Color.White, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Transformación: mayúsculas", color = Color.White, fontSize = 12.sp)
+                Switch(checked = flow.nodes.any { it.type == NodeType.TRANSFORM }, onCheckedChange = { enabled ->
+                    flow = makeFlow(enabled)
+                })
+            }
+            flow.nodes.forEachIndexed { index, node ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${index + 1}.", color = Violet)
                     Column {
@@ -271,9 +285,29 @@ private fun AgentBuilderScreen() {
                     }
                 }
             }
-            Text(if (validation.valid) "✓ Flujo válido" else validation.errors.joinToString(), color = if (validation.valid) Color(0xFF7CE0B1) else Color(0xFFFF8585))
+            Text(if (validation.valid) "✓ Flujo válido" else validation.errors.joinToString(), color = if (validation.valid) Color(0xFF7CE0B1) else Color(0xFFFF8585), fontSize = 11.sp)
+            OutlinedTextField(value = input, onValueChange = { input = it.take(2000) }, modifier = Modifier.fillMaxWidth(), label = { Text("Entrada de prueba") }, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    store.save(flow)
+                    output = "Flujo guardado en este dispositivo."
+                }, modifier = Modifier.weight(1f), enabled = validation.valid) { Text("Guardar") }
+                Button(onClick = {
+                    if (!running && validation.valid) {
+                        running = true
+                        scope.launch {
+                            val result = runtime.run(flow, input)
+                            output = if (result.success) "Resultado (${result.steps} pasos): ${result.output}"
+                            else "Flujo detenido: ${result.error ?: "error"}"
+                            running = false
+                        }
+                    }
+                }, modifier = Modifier.weight(1f), enabled = !running && validation.valid) {
+                    Text(if (running) "Ejecutando..." else "Ejecutar")
+                }
+            }
+            Text(output, color = Violet, fontSize = 12.sp)
         }
     }
-    Text("Límites: 20 nodos, 30 pasos y 60 segundos por ejecución.", color = Muted, fontSize = 12.sp)
-    Text("Tipos: disparador, entrada, condición, acción, transformación, confirmación y resultado.", color = Muted, fontSize = 12.sp)
+    Text("Límites: 20 nodos, 30 pasos y 60 segundos. Solo se ejecutan acciones integradas permitidas; no se ejecuta código arbitrario.", color = Muted, fontSize = 11.sp)
 }

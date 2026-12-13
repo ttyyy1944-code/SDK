@@ -67,6 +67,8 @@ class AgentFlowRuntime {
             }
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             AgentRunResult(false, "", AgentFlowValidator.MAX_STEPS, "Tiempo máximo de 60 segundos alcanzado.")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             AgentRunResult(false, "", 0, e.message ?: "Error de ejecución.")
         }

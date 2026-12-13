@@ -1,6 +1,9 @@
 package com.alyaai
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -78,7 +81,7 @@ private fun AlyaApp() {
                 Text(if (sending) "● PENSANDO" else "● LISTA", color = Color(0xFF7CE0B1), fontSize = 11.sp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Chat", "Agentes", "Plugins", "Teléfono", "Ajustes").forEach { name ->
+                listOf("Chat", "Agentes", "Plugins", "Teléfono", "Panel", "Dev", "Ajustes").forEach { name ->
                     FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name, fontSize = 10.sp) })
                 }
             }
@@ -168,6 +171,8 @@ private fun AlyaApp() {
                         }
                     }
                 }
+                "Panel" -> FloatingPanelScreen()
+                "Dev" -> DeveloperToolsScreen()
                 "Plugins" -> {
                     key(pluginRefresh) {
                         val catalog = plugins.all()

@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alyaai.android.AndroidAppLauncher
 import com.alyaai.agents.*
 import com.alyaai.core.*
 import com.alyaai.plugins.PluginRegistry
@@ -37,6 +38,8 @@ private fun AlyaApp() {
     val memory = remember { AlyaMemory(context) }
     val preferences = remember { AlyaPreferences(context) }
     val plugins = remember { PluginRegistry(context) }
+    val appLauncher = remember { AndroidAppLauncher(context) }
+    val installedApps = remember { appLauncher.installedLaunchers() }
     val engine = remember { LocalAlyaEngine() }
     val messages = remember { mutableStateListOf<ChatMessage>().apply { addAll(memory.load()) } }
     var settings by remember { mutableStateOf(preferences.load()) }
@@ -61,7 +64,7 @@ private fun AlyaApp() {
                 Text("● LOCAL", color = Color(0xFF7CE0B1), fontSize = 11.sp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf("Chat", "Agentes", "Plugins", "Ajustes").forEach { name ->
+                listOf("Chat", "Agentes", "Plugins", "Teléfono", "Ajustes").forEach { name ->
                     FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name, fontSize = 11.sp) })
                 }
             }
@@ -107,6 +110,23 @@ private fun AlyaApp() {
                     Text("Motor de demostración sin conexión; no es todavía un LLM.", color = Muted, fontSize = 10.sp)
                 }
                 "Agentes" -> AgentBuilderScreen()
+                "Teléfono" -> {
+                    Text("Aplicaciones del teléfono", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Alya solo abre la aplicación que pulses. No controla otras apps en segundo plano.", color = Muted, fontSize = 11.sp)
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(installedApps, key = { it.packageName }) { app ->
+                            Card(colors = CardDefaults.cardColors(containerColor = Panel)) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(app.label, color = Color.White, fontWeight = FontWeight.Medium)
+                                        Text(app.packageName, color = Muted, fontSize = 10.sp)
+                                    }
+                                    TextButton(onClick = { appLauncher.launch(app.packageName) }) { Text("Abrir") }
+                                }
+                            }
+                        }
+                    }
+                }
                 "Plugins" -> {
                     key(pluginRefresh) {
                         val catalog = plugins.all()
